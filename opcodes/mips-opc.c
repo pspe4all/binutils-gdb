@@ -3501,6 +3501,7 @@ const struct mips_opcode mips_builtin_opcodes[] =
 {"vsge.s",  "?d0a,?s0a,?t0a",  0x6f000000, 0xff808080, RD_C2,      VFPU_REG,      ALX,		0,	0 },
 {"vslt.s",  "?d0a,?s0a,?t0a",  0x6f800000, 0xff808080, RD_C2,      VFPU_REG,      ALX,		0,	0 },
 {"vus2i.s", "?d1m,?s0f",   0xd03a0000, 0xffff8080, RD_C2,      VFPU_REG,      ALX,		0,	0 },
+{"vuc2i.s",  "?d3m,?s0f", 0xd0380000, 0xffff8080, RD_C2,      VFPU_REG,      ALX,               0,      0 },
 {"vuc2ifs.s", "?d3m,?s0f", 0xd0380000, 0xffff8080, RD_C2,      VFPU_REG,      ALX,               0,      0 },
 {"vs2i.s",  "?d1m,?s0f",   0xd03b0000, 0xffff8080, RD_C2,      VFPU_REG,      ALX,		0,	0 },
 {"vmov.s",  "?d0a,?s0a",   0xd0000000, 0xffff8080, RD_C2,      VFPU_REG,      ALX,		0,	0 },
