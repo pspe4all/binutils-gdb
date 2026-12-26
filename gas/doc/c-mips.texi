@@ -325,6 +325,14 @@ all problems in hand-written assembler code.
 @itemx -mno-fix-vr4130
 Insert nops to work around the VR4130 @samp{mflo}/@samp{mfhi} errata.
 
+@item -mfix-allegrex
+@itemx -mno-fix-allegrex
+Work around the errata of the VFPU of the Allegrex, the processor of the PSP:
+split @samp{vdiv.p}, @samp{vdiv.t} and @samp{vdiv.q} into @samp{vdiv.s},
+refuse @samp{lvl.q} and @samp{lvr.q}, and insert @samp{vnop} after stores to
+the write buffer (@samp{sv.q} with @samp{wb}) and after @samp{vflush} where
+they are needed.  This is the default with @samp{-march=allegrex}.
+
 @item -mfix-24k
 @itemx -mno-fix-24k
 Insert nops to work around the 24K @samp{eret}/@samp{deret} errata.

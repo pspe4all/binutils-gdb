@@ -965,6 +965,9 @@ static int mips_fix_vr4120;
 /* ...likewise -mfix-vr4130.  */
 static int mips_fix_vr4130;
 
+/* ...likewise -mfix-allegrex, which is the default for this processor.  */
+static int mips_fix_allegrex = 1;
+
 /* ...likewise -mfix-24k.  */
 static int mips_fix_24k;
 
@@ -1530,6 +1533,8 @@ enum options
     OPTION_NO_FIX_VR4120,
     OPTION_FIX_VR4130,
     OPTION_NO_FIX_VR4130,
+    OPTION_FIX_ALLEGREX,
+    OPTION_NO_FIX_ALLEGREX,
     OPTION_FIX_CN63XXP1,
     OPTION_NO_FIX_CN63XXP1,
     OPTION_FIX_R5900,
@@ -1678,6 +1683,8 @@ const struct option md_longopts[] =
   {"mno-fix-vr4120", no_argument, NULL, OPTION_NO_FIX_VR4120},
   {"mfix-vr4130",    no_argument, NULL, OPTION_FIX_VR4130},
   {"mno-fix-vr4130", no_argument, NULL, OPTION_NO_FIX_VR4130},
+  {"mfix-allegrex",    no_argument, NULL, OPTION_FIX_ALLEGREX},
+  {"mno-fix-allegrex", no_argument, NULL, OPTION_NO_FIX_ALLEGREX},
   {"mfix-24k",    no_argument, NULL, OPTION_FIX_24K},
   {"mno-fix-24k", no_argument, NULL, OPTION_NO_FIX_24K},
   {"mfix-rm7000",    no_argument, NULL, OPTION_FIX_RM7000},
@@ -4733,6 +4740,111 @@ file_mips_check_options (void)
     as_warn (_("could not set architecture and machine"));
 }
 
+static inline bool delayed_branch_p (const struct mips_cl_insn *ip);
+
+/* The number of vnops that must still come before the next lv.s or lv.q
+   (or before the next branch, as we don't know what follows it), and
+   whether the next VFPU instruction must not write to a register.  */
+static int allegrex_load_vnops;
+static bool allegrex_write_vnop;
+
+/* IP is about to be assembled.  Work around the errata of the VFPU of the
+   Allegrex:
+
+   - lvl.q and lvr.q corrupt the FPU: refuse them.
+   - vhtfm can't write to the registers whose bit 6 is set: refuse them.
+   - After a store to the write buffer (sv.q ...,wb), the next VFPU
+     instruction can write a wrong result: put a vnop in between.
+   - After a store to the write buffer or a vflush, the next lv.s or lv.q can
+     load a wrong value, whatever comes in between: put five vnops before it.
+   - The same holds for a vdiv.p, vdiv.t or vdiv.q: see macro ().  */
+
+static void
+fix_allegrex (const struct mips_cl_insn *ip)
+{
+  static const struct mips_opcode *vnop;
+  bfd_reloc_code_real_type unused_reloc[3]
+    = {BFD_RELOC_UNUSED, BFD_RELOC_UNUSED, BFD_RELOC_UNUSED};
+  const struct mips_opcode *mo = ip->insn_mo;
+  const char *name = mo->name;
+  bool vfpu_p, load_p, store_p, branch_p, wb_p, flush_p, quiet_p;
+  int count = 0;
+
+  if (!mips_fix_allegrex || mips_opts.arch != CPU_ALLEGREX
+      || HAVE_CODE_COMPRESSION)
+    return;
+
+  load_p = (startswith (name, "lv.") || startswith (name, "lvl.")
+	    || startswith (name, "lvr.") || startswith (name, "ulv."));
+  store_p = (startswith (name, "sv.") || startswith (name, "svl.")
+	     || startswith (name, "svr.") || startswith (name, "usv.")
+	     || startswith (name, "vwb."));
+  wb_p = (startswith (name, "vwb.")
+	  || (startswith (name, "sv.q") && (ip->insn_opcode & 2) != 0));
+  flush_p = strcmp (name, "vflush") == 0;
+  branch_p = (mo->pinfo == INSN_MACRO
+	      ? name[0] == 'b' || name[0] == 'j'
+	      : delayed_branch_p (ip));
+  vfpu_p = (load_p || store_p
+	    || (name[0] == 'v' && !startswith (name, "vwb."))
+	    || startswith (name, "lvi.") || startswith (name, "lvhi.")
+	    || startswith (name, "mfv") || startswith (name, "mtv"));
+  /* The VFPU instructions that the write buffer doesn't disturb.  */
+  quiet_p = (store_p || flush_p || startswith (name, "mfv")
+	     || startswith (name, "vpfx") || strcmp (name, "vnop") == 0
+	     || strcmp (name, "vsync") == 0);
+
+  if (startswith (name, "lvl.") || startswith (name, "lvr."))
+    as_bad (_("%s corrupts the FPU, use ulv.q or lv.s"), name);
+  if (startswith (name, "vhtfm") && (ip->insn_opcode & 0x40) != 0)
+    as_bad (_("%s gives a wrong result in the end of a column or a row"),
+	    name);
+
+  if (allegrex_load_vnops > 0 && (load_p || branch_p))
+    count = allegrex_load_vnops;
+  else if (allegrex_write_vnop && vfpu_p && !quiet_p)
+    count = 1;
+
+  if (strcmp (name, "vnop") == 0)
+    {
+      if (allegrex_load_vnops > 0)
+	allegrex_load_vnops--;
+      allegrex_write_vnop = false;
+    }
+
+  if (count > 0)
+    {
+      if (!vnop)
+	{
+	  /* The R5900 has another vnop.  */
+	  vnop = (const struct mips_opcode *) str_hash_find (op_hash, "vnop");
+	  while (vnop->match != 0xffff0000)
+	    vnop++;
+	  gas_assert (strcmp (vnop->name, "vnop") == 0);
+	}
+      for (int i = 0; i < count; i++)
+	{
+	  struct mips_cl_insn insn;
+	  create_insn (&insn, vnop);
+	  append_insn (&insn, NULL, unused_reloc, true);
+	}
+      allegrex_load_vnops -= count;
+      allegrex_write_vnop = false;
+    }
+  else if (vfpu_p)
+    allegrex_write_vnop = false;
+
+  if (wb_p || flush_p)
+    {
+      if (mips_opts.noreorder && delayed_branch_p (&history[0]))
+	as_warn (_("%s in a branch delay slot: the errata of the VFPU"
+		   " can't be worked around"), name);
+      allegrex_load_vnops = 5;
+      if (wb_p)
+	allegrex_write_vnop = true;
+    }
+}
+
 void
 md_assemble (char *str)
 {
@@ -4765,6 +4877,7 @@ md_assemble (char *str)
     report_insn_error (str);
   else if (insn.insn_mo->pinfo == INSN_MACRO)
     {
+      fix_allegrex (&insn);
       macro_start ();
       if (mips_opts.mips16)
 	mips16_macro (&insn);
@@ -4774,6 +4887,7 @@ md_assemble (char *str)
     }
   else
     {
+      fix_allegrex (&insn);
       if (offset_expr.X_op != O_absent)
 	append_insn (&insn, &offset_expr, offset_reloc, false);
       else
@@ -10294,7 +10408,12 @@ macro_build (expressionS *ep, const char *name, const char *fmt, ...)
              || *r == BFD_RELOC_MIPS_CALL_LO16);
          break;
        case 'd':
+       case 'x':
          insn.insn_opcode |= va_arg (args, int) << VF_SH_VD;
+         fmt += 2;
+         break;
+       case 't':
+         insn.insn_opcode |= va_arg (args, int) << VF_SH_VT;
          fmt += 2;
          break;
        case 's':
@@ -11447,6 +11566,41 @@ static bool
 mips_use_trap (void)
 {
   return ISA_HAS_TRAPS (mips_opts.isa, mips_opts.arch) && mips_trap;
+}
+
+/* Return the scalar register that holds lane I of the VFPU vector register
+   REG of N lanes.  */
+
+static int
+vfpu_lane (int reg, int n, int i)
+{
+  int first = (reg & 0x40) == 0 ? 0 : n == 3 ? 1 : 2;
+  int lane = (first + i) & 3, index = reg & 3, matrix = reg & 0x1c;
+
+  if (reg & 0x20)
+    /* A row: INDEX is the row.  */
+    return matrix | lane | (index << 5);
+  return matrix | index | (lane << 5);
+}
+
+/* Make sure that offset_expr, and offset_expr + LAST, are offsets of 16 bits
+   from register *BASE.  If they aren't, compute the address in $at.  */
+
+static void
+vfpu_unaligned_address (unsigned int *base, int last, int *used_at)
+{
+  if (offset_expr.X_op == O_constant
+      && offset_expr.X_add_number >= -0x8000
+      && offset_expr.X_add_number < 0x8000 - last)
+    return;
+
+  *used_at = 1;
+  load_address (AT, &offset_expr, used_at);
+  if (*base != 0)
+    macro_build (NULL, ADDRESS_ADD_INSN, "d,v,t", AT, AT, *base);
+  *base = AT;
+  offset_expr.X_op = O_constant;
+  offset_expr.X_add_number = 0;
 }
 
 /*
@@ -15261,16 +15415,45 @@ macro (struct mips_cl_insn *ip, char *str)
       goto uld_st;
 
     case M_ULV_Q_AB:
-      off = 12;
-      if (offset_expr.X_add_number >= 0x8000 - off)
-        as_bad (_("operand overflow"));
-      offset_expr.X_add_number += off;
-      macro_build (&offset_expr, "lvl.q", "?n3f,?o(b)",
-                   vmreg, (int) BFD_RELOC_LO16, op[2]);
-      offset_expr.X_add_number -= off;
-      macro_build (&offset_expr, "lvr.q", "?n3f,?o(b)",
-                   vmreg, (int) BFD_RELOC_LO16, op[2]);
-      return;
+      /* Not with lvl.q and lvr.q, which corrupt the FPU.  */
+      vfpu_unaligned_address (&op[2], 12, &used_at);
+      if (mips_fix_allegrex)
+	for (int i = 0; i < 4; i++)
+	  {
+	    macro_build (&offset_expr, "lv.s", "?m0f,?o(b)",
+			 vfpu_lane (vmreg, 4, i), (int) BFD_RELOC_LO16,
+			 op[2]);
+	    offset_expr.X_add_number += 4;
+	  }
+      else
+	{
+	  offset_expr.X_add_number += 12;
+	  macro_build (&offset_expr, "lvl.q", "?n3f,?o(b)",
+		       vmreg, (int) BFD_RELOC_LO16, op[2]);
+	  offset_expr.X_add_number -= 12;
+	  macro_build (&offset_expr, "lvr.q", "?n3f,?o(b)",
+		       vmreg, (int) BFD_RELOC_LO16, op[2]);
+	}
+      break;
+
+    case M_VDIV_P:
+    case M_VDIV_T:
+    case M_VDIV_Q:
+      {
+	/* A load after vdiv.p, vdiv.t or vdiv.q can give a wrong value.  */
+	int n = mask == M_VDIV_P ? 2 : mask == M_VDIV_T ? 3 : 4;
+	if (!mips_fix_allegrex)
+	  macro_build (NULL, ip->insn_mo->name,
+		       n == 2 ? "?x1f,?s1f,?t1f"
+		       : n == 3 ? "?x2f,?s2f,?t2f" : "?x3f,?s3f,?t3f",
+		       vdreg, vsreg, vtreg);
+	else
+	  for (int i = 0; i < n; i++)
+	    macro_build (NULL, "vdiv.s", "?x0a,?s0a,?t0a",
+			 vfpu_lane (vdreg, n, i), vfpu_lane (vsreg, n, i),
+			 vfpu_lane (vtreg, n, i));
+      }
+      break;
 
     case M_ULD_AB:
       s = "ldl";
@@ -15293,16 +15476,14 @@ macro (struct mips_cl_insn *ip, char *str)
       goto uld_st;
 
     case M_USV_Q_AB:
-      off = 12;
-      if (offset_expr.X_add_number >= 0x8000 - off)
-        as_bad (_("operand overflow"));
-      offset_expr.X_add_number += off;
+      vfpu_unaligned_address (&op[2], 12, &used_at);
+      offset_expr.X_add_number += 12;
       macro_build (&offset_expr, "svl.q", "?n3f,?o(b)",
-          vmreg, (int) BFD_RELOC_LO16, op[2]);
-      offset_expr.X_add_number -= off;
+		   vmreg, (int) BFD_RELOC_LO16, op[2]);
+      offset_expr.X_add_number -= 12;
       macro_build (&offset_expr, "svr.q", "?n3f,?o(b)",
-          vmreg, (int) BFD_RELOC_LO16, op[2]);
-      return;
+		   vmreg, (int) BFD_RELOC_LO16, op[2]);
+      break;
 
     case M_USD_AB:
       s = "sdl";
@@ -16431,6 +16612,14 @@ md_parse_option (int c, const char *arg)
 
     case OPTION_NO_FIX_VR4130:
       mips_fix_vr4130 = 0;
+      break;
+
+    case OPTION_FIX_ALLEGREX:
+      mips_fix_allegrex = 1;
+      break;
+
+    case OPTION_NO_FIX_ALLEGREX:
+      mips_fix_allegrex = 0;
       break;
 
     case OPTION_FIX_CN63XXP1:
