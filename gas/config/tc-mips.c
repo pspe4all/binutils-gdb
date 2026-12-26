@@ -7155,17 +7155,35 @@ match_vfpu_operand (struct mips_arg_info *arg,
           uval = (sign << VF_SH_F16_SIGN) | (VF_MAX_F16_EXP << VF_SH_F16_EXP);
       }
       else {
-        // Convert exponent from 0..254 (-127..127) to 0..31 (-15..15). 
-        // This just converts exponents around its biases.
-        int sexp = (signed)exponent - VF_BIAS_F32_EXP;
-        if (sexp > VF_BIAS_F16_EXP)
-          sexp = VF_BIAS_F16_EXP;
-        else if (sexp < -VF_BIAS_F16_EXP)
-          sexp = -VF_BIAS_F16_EXP;
-        exponent = sexp + VF_BIAS_F16_EXP;
+        /* Round to the nearest value of 11 bits, to even in a tie.  The VFPU
+           has no denormals: what is too small becomes zero.  */
+        int sexp = (signed) exponent - VF_BIAS_F32_EXP + VF_BIAS_F16_EXP;
+        unsigned int shift = VF_SH_F32_EXP - VF_SH_F16_EXP;
+        unsigned int half = 1u << (shift - 1);
+        unsigned int rest = mantissa & (2 * half - 1);
 
-        // Reduce mantissa precision
-        mantissa = mantissa >> (VF_SH_F32_EXP - VF_SH_F16_EXP);
+        mantissa >>= shift;
+        if (rest > half || (rest == half && (mantissa & 1) != 0))
+          mantissa++;
+        if (mantissa >> VF_SH_F16_EXP)
+          {
+            mantissa = 0;
+            sexp++;
+          }
+        if (sexp >= VF_MAX_F16_EXP)
+          {
+            as_warn (_("constant too large for a half float, it becomes infinite"));
+            sexp = VF_MAX_F16_EXP;
+            mantissa = 0;
+          }
+        else if (sexp <= 0)
+          {
+            if (f32 & 0x7fffffff)
+              as_warn (_("constant too small for a half float, it becomes zero"));
+            sexp = 0;
+            mantissa = 0;
+          }
+        exponent = sexp;
 
         uval = (sign << VF_SH_F16_SIGN) | (exponent << VF_SH_F16_EXP) | mantissa;
       }
