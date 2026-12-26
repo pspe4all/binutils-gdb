@@ -8708,6 +8708,12 @@ append_insn (struct mips_cl_insn *ip, expressionS *address_expr,
 	  {
 	    offsetT value;
 
+	    /* The low bits of these instructions hold a part of the
+	       register, or select the write buffer.  */
+	    if ((ip->insn_mo->pinfo2 & INSN2_VFPU_REG) != 0
+		&& (address_expr->X_add_number & 3) != 0)
+	      as_bad (_("the offset of %s must be a multiple of 4"),
+		      ip->insn_mo->name);
 	    if (calculate_reloc (*reloc_type, address_expr->X_add_number,
 				 &value))
 	      {
