@@ -7613,7 +7613,10 @@ insns_between (const struct mips_cl_insn *insn1,
       /* Itbl support may require additional care here.  */
       else if (!cop_interlocks
 	       && (pinfo1 & INSN_WRITE_COND_CODE)
-	       && (pinfo2 & INSN_READ_COND_CODE))
+	       && (pinfo2 & INSN_READ_COND_CODE)
+	       /* The branches of the VFPU wait for a vcmp by themselves.  */
+	       && !(mips_opts.arch == CPU_ALLEGREX
+		    && insn2 && (insn2->insn_opcode >> 26) == 0x12))
 	return 1;
     }
 
