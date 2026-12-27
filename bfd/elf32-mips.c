@@ -2281,6 +2281,17 @@ mips_info_to_howto_rela (bfd *abfd, arelent *cache_ptr, Elf_Internal_Rela *dst)
      (the field omitted in an Elf_Internal_Rel) we can do it here.  */
 }
 
+/* Whether to write the symbol table of ABFD as Irix 5 does.  The PSP uses
+   the same target vector, but nothing there needs that order, and LLD refuses
+   it.  Files that have it can still be read: see mips_elf32_object_p.  */
+
+static bool
+mips_elf32_irix_symtab_p (bfd *abfd)
+{
+  return (SGI_COMPAT (abfd)
+	  && bfd_get_mach (abfd) != bfd_mach_mips_allegrex);
+}
+
 /* Determine whether a symbol is global for the purposes of splitting
    the symbol table into global symbols and local symbols.  At least
    on Irix 5, this split must be between section symbols and all other
@@ -2290,7 +2301,7 @@ mips_info_to_howto_rela (bfd *abfd, arelent *cache_ptr, Elf_Internal_Rela *dst)
 static bool
 mips_elf_sym_is_global (bfd *abfd ATTRIBUTE_UNUSED, asymbol *sym)
 {
-  if (SGI_COMPAT (abfd))
+  if (mips_elf32_irix_symtab_p (abfd))
     return (sym->flags & BSF_SECTION_SYM) == 0;
   else
     return ((sym->flags & (BSF_GLOBAL | BSF_WEAK | BSF_GNU_UNIQUE)) != 0
@@ -2303,7 +2314,7 @@ mips_elf_sym_is_global (bfd *abfd ATTRIBUTE_UNUSED, asymbol *sym)
 static bool
 mips_elf32_elfsym_local_is_section (bfd *abfd)
 {
-  return SGI_COMPAT (abfd);
+  return mips_elf32_irix_symtab_p (abfd);
 }
 
 /* Set the right machine number for a MIPS ELF file.  */
